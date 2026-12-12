@@ -10,7 +10,7 @@ import { expirationKey, getExpiration, readData, updateData } from "../../lib/st
 import type { EmbyPolicy } from "../../lib/types";
 
 type RequestBody = {
-  operation?: "create" | "update" | "delete" | "notes" | "invite";
+  operation?: "create" | "update" | "delete" | "notes" | "invite" | "admin";
   id?: string;
   name?: string;
   username?: string;
@@ -54,6 +54,22 @@ export default defineHandler(async (event) => {
   const { serverId, serverUrl, token } = session;
   const body = await readBody<RequestBody>(event);
   const name = body?.name?.trim();
+
+  if (body?.operation === "admin" && serverId === "emby") {
+    const { id, admin } = body;
+    if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,80}$/.test(id) || typeof admin !== "string" || admin.trim().length > 100) {
+      throw createError({ statusCode: 400, statusMessage: "Invalid profile or admin name" });
+    }
+    const user = await getUser(serverId, token, id, serverUrl);
+    if (!user?.Policy || user.Id !== id || user.Policy.IsAdministrator) {
+      throw createError({ statusCode: 403, statusMessage: "This Emby profile cannot be changed here" });
+    }
+    await updateData((data) => {
+      const previous = getExpiration(data, serverId, id);
+      data.expirations[expirationKey(serverId, id)] = { expiresAt: null, disabledByHarborGate: false, ...previous, adminName: admin.trim() };
+    });
+    return { ok: true };
+  }
 
   if (body?.operation === "notes") {
     if (!body.id || body.id.length > 80 || typeof body.notes !== "string" || body.notes.length > 100) {
@@ -310,21 +326,33 @@ export default defineHandler(async (event) => {
         IsAdministrator: false,
         ...(streamLimit === undefined ? {} : serverId === "emby" ? { SimultaneousStreamLimit: streamLimit } : { MaxActiveSessions: streamLimit }),
       };
+      const reactivatingEmby = shouldReactivate && serverId === "emby";
       if (shouldReactivate) nextPolicy.IsDisabled = false;
-      if (shouldReactivate && serverId === "emby") nextPolicy.InvalidLoginAttemptCount = 0;
-      await updateUser(serverId, token, current, name, nextPolicy, serverUrl);
-      if (shouldReactivate && serverId === "emby") {
+      if (reactivatingEmby) nextPolicy.InvalidLoginAttemptCount = 0;
+      await updateUser(serverId, token, current, name, nextPolicy, serverUrl).catch((error) => {
+        if (!reactivatingEmby) throw error;
+        throw createError({ statusCode: 502, statusMessage: "Emby did not acknowledge the profile update. Check the Emby server log before retrying." });
+      });
+      let failedLoginAttemptsRemain = false;
+      if (reactivatingEmby) {
         const [saved, accounts] = await Promise.all([
           getUser(serverId, token, user.Id, serverUrl),
           listUsers(serverId, token, serverUrl),
-        ]);
+        ]).catch(() => {
+          throw createError({ statusCode: 502, statusMessage: "The update was sent, but HarborGate could not read back the Emby account. Check its status directly in Emby." });
+        });
         const listed = accounts.find((account) => account.Id === user.Id);
-        if (!saved?.Policy || saved.Policy.IsDisabled === true || !listed?.Policy || listed.Policy.IsDisabled === true) {
-          throw createError({ statusCode: 502, statusMessage: "Emby still reports this account as disabled, or did not return its policy. Reactivation was not recorded." });
+        if (!saved?.Policy || !listed?.Policy) {
+          throw createError({ statusCode: 502, statusMessage: "Emby did not return the account policy for verification. Reactivation was not confirmed." });
         }
-        if (typeof saved.Policy.InvalidLoginAttemptCount === "number" && saved.Policy.InvalidLoginAttemptCount > 0) {
-          throw createError({ statusCode: 502, statusMessage: "Emby enabled the account but did not clear its failed login attempts. Check the account in Emby before retrying." });
+        if (saved.Policy.IsDisabled === true) {
+          throw createError({ statusCode: 502, statusMessage: "Emby still reports the account as disabled after the policy update. Check the Emby server log for that attempt." });
         }
+        if (listed.Policy.IsDisabled === true) {
+          throw createError({ statusCode: 502, statusMessage: "Emby shows the account enabled in its profile but disabled in its user list. Reactivation was not confirmed." });
+        }
+        // Keep the renewed expiration once access is enabled, even if Emby retains its failed-login counter.
+        failedLoginAttemptsRemain = (saved.Policy.InvalidLoginAttemptCount ?? 0) > 0 || (listed.Policy.InvalidLoginAttemptCount ?? 0) > 0;
       }
       await updateData((data) => {
         const latest = getExpiration(data, serverId, user.Id);
@@ -335,7 +363,7 @@ export default defineHandler(async (event) => {
           data.events.unshift({ id: randomUUID(), serverId, userId: user.Id, userName: name, occurredAt: new Date().toISOString(), action: "reactivated" });
         }
       });
-      return serverId === "emby" ? { ok: true, reactivated: shouldReactivate } : { ok: true };
+      return serverId === "emby" ? { ok: true, reactivated: shouldReactivate, failedLoginAttemptsRemain } : { ok: true };
     };
     const result = serverId === "emby" ? await withEmbyExpirationLock(user.Id, save) : await save();
     await enforceExpirations(serverId, token, serverUrl);

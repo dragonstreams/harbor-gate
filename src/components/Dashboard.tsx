@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
-import type { DashboardData, EmbyUser } from "@/lib/harborgate";
+import type { DashboardData, EmbyUser, mutateUser } from "@/lib/harborgate";
 import { InstanceManager } from "./InstanceManager";
 import { HistoryTransfer } from "./HistoryTransfer";
 import { PlexExpirationDialog } from "./PlexExpirationDialog";
@@ -20,7 +20,7 @@ import { UserDialog } from "./UserDialog";
 interface DashboardProps {
   data: DashboardData;
   onRefresh: () => Promise<DashboardData>;
-  onMutate: (body: object) => Promise<{ ok: boolean; reactivated?: boolean }>;
+  onMutate: (body: object) => ReturnType<typeof mutateUser>;
   onLogout: () => Promise<void>;
 }
 
@@ -49,10 +49,15 @@ function connectionLimit(user: EmbyUser, serverId: DashboardData["serverId"]) {
   return `${limit} ${limit === 1 ? "connection" : "connections"}`;
 }
 
-function verifyReactivated(confirmed: boolean | undefined, dashboard: DashboardData, userId: string | undefined) {
-  if (confirmed !== true) throw new Error("HarborGate did not confirm reactivation. Make sure the deployed backend is up to date.");
+function reportReactivation(result: Awaited<ReturnType<typeof mutateUser>>, dashboard: DashboardData, userId: string | undefined) {
+  if (result.reactivated !== true) throw new Error("HarborGate did not confirm reactivation. Make sure the deployed backend is up to date.");
   const refreshed = dashboard.users.find((user) => user.Id === userId);
   if (!refreshed?.Policy || refreshed.Policy.IsDisabled) throw new Error("The account did not stay enabled in Emby after saving. Check its expiration and Emby server log.");
+  if (result.failedLoginAttemptsRemain) {
+    toast.warning("Emby enabled the account, but still reports failed sign-in attempts. If sign-in fails, check the Emby server log.");
+  } else {
+    toast.success("Emby account reactivated and verified");
+  }
 }
 
 export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProps) {
@@ -80,8 +85,7 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
     try {
       const result = await onMutate(payload);
       const refreshed = await onRefresh();
-      if (payload.reactivate || result.reactivated) verifyReactivated(result.reactivated, refreshed, selectedUser?.Id);
-      if (result.reactivated) toast.success("Emby account reactivated and verified");
+      if (payload.reactivate || result.reactivated) reportReactivation(result, refreshed, selectedUser?.Id);
       else if (payload.reactivate === false) toast.info("Profile saved without reactivating the Emby account");
       else toast.success(selectedUser ? "Profile updated" : "Profile created");
     } catch (error) {
@@ -120,7 +124,10 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
         ? { operation: "update", id: user.Id, name: user.Name, reactivate: enabled, policy: { IsDisabled: !enabled } }
         : { operation: "update", id: user.Id, name: user.Name, expiration: user.expiration, policy: { ...user.Policy, IsDisabled: !enabled } });
       const refreshed = await onRefresh();
-      if (data.serverId === "emby" && enabled) verifyReactivated(result.reactivated, refreshed, user.Id);
+      if (data.serverId === "emby" && enabled) {
+        reportReactivation(result, refreshed, user.Id);
+        return;
+      }
       toast.success(data.serverId === "plex" ? (enabled ? `${user.Name}'s Plex share restored` : `${user.Name}'s Plex share revoked`) : (enabled ? `${user.Name} enabled` : `${user.Name} disabled`));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to update profile");
@@ -149,7 +156,9 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
     if (admin === user.admin) return;
     setBusyId(user.Id);
     try {
-      await onMutate({ operation: "update", id: user.Id, name: user.Name, admin, expiration: user.expiration, policy: user.Policy ?? {} });
+      await onMutate(data.serverId === "emby"
+        ? { operation: "admin", id: user.Id, admin }
+        : { operation: "update", id: user.Id, name: user.Name, admin, expiration: user.expiration, policy: user.Policy ?? {} });
       await onRefresh();
       toast.success(`Admin saved for ${user.Name}`);
     } catch (error) {

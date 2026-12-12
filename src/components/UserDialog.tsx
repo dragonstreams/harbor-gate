@@ -19,16 +19,16 @@ interface UserDialogProps {
   serverId: ServerId;
   libraries: MediaLibrary[];
   onOpenChange: (open: boolean) => void;
-  onSave: (payload: { operation: "create" | "update"; id?: string; name: string; password?: string; maxSimultaneousStreams?: number; expiration: string | null; reactivate?: boolean; policy?: UserPolicy }) => Promise<void>;
+  onSave: (payload: { operation: "create" | "update"; id?: string; name: string; password?: string; maxSimultaneousStreams?: number; expiration?: string | null; reactivate?: boolean; policy?: UserPolicy }) => Promise<void>;
 }
 
-const policyOptions: { key: keyof UserPolicy; label: string; description: string }[] = [
+const policyOptions = [
   { key: "EnableAllDevices", label: "All devices", description: "Allow login from any registered device" },
   { key: "EnableAllChannels", label: "All channels", description: "Grant access to every configured channel" },
   { key: "EnableContentDeletion", label: "Delete media", description: "Permit deletion of library content" },
   { key: "EnableRemoteControlOfOtherUsers", label: "Remote control", description: "Control sessions belonging to other users" },
   { key: "EnableLiveTvManagement", label: "Manage live TV", description: "Manage live TV and recordings" },
-];
+] as const satisfies ReadonlyArray<{ key: keyof UserPolicy; label: string; description: string }>;
 
 function toDateValue(value: string | null) {
   if (!value) return "";
@@ -46,9 +46,11 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
   const [expiration, setExpiration] = useState("");
   const [policy, setPolicy] = useState<UserPolicy>({});
   const [libraryError, setLibraryError] = useState("");
+  const [saveError, setSaveError] = useState("");
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
+    setSaveError("");
     setName(user?.Name ?? "");
     setPassword("");
     setShowPassword(false);
@@ -64,12 +66,28 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (policy.EnableAllFolders === false && !policy.EnabledFolders?.length) {
+    setSaveError("");
+    const embyEdit = serverId === "emby" && user !== null;
+    const original = user?.Policy;
+    const foldersChanged = !embyEdit || policy.EnableAllFolders !== original?.EnableAllFolders ||
+      JSON.stringify(policy.EnabledFolders ?? []) !== JSON.stringify(original?.EnabledFolders ?? []);
+    if (foldersChanged && policy.EnableAllFolders === false && !policy.EnabledFolders?.length) {
       setLibraryError("Choose at least one library, or enable access to all libraries.");
       return;
     }
     const submitter = (event.nativeEvent as SubmitEvent).submitter;
     const reactivate = disabledEmbyProfile ? submitter?.getAttribute("value") === "reactivate" : undefined;
+    let policyChanges = policy;
+    if (embyEdit) {
+      policyChanges = {};
+      for (const { key } of policyOptions) {
+        if (policy[key] !== original?.[key]) policyChanges[key] = policy[key];
+      }
+      if (foldersChanged) {
+        policyChanges.EnableAllFolders = policy.EnableAllFolders;
+        policyChanges.EnabledFolders = policy.EnabledFolders;
+      }
+    }
     setBusy(true);
     try {
       await onSave({
@@ -78,13 +96,15 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
         name,
         password: user ? undefined : password,
         maxSimultaneousStreams: Number(maxStreams),
-        expiration: expiration ? new Date(`${expiration}T23:59:59`).toISOString() : null,
+        expiration: embyEdit && expiration === toDateValue(user.expiration)
+          ? undefined
+          : expiration ? new Date(`${expiration}T23:59:59`).toISOString() : null,
         reactivate,
-        policy: disabledEmbyProfile ? { ...policy, IsDisabled: undefined } : policy,
+        policy: policyChanges,
       });
       onOpenChange(false);
-    } catch {
-      // The dashboard displays failed saves; keep the dialog open for corrections.
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : "Unable to save profile.");
     } finally {
       setBusy(false);
     }
@@ -103,7 +123,7 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
             <div className="grid gap-5 sm:grid-cols-2">
               <div className="space-y-2"><Label htmlFor="profile-name">{user ? "Profile name" : "Username"}</Label><Input id="profile-name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} autoComplete={user ? "off" : "username"} className="h-11 rounded-xl focus-visible:ring-[#0F9F8F]" placeholder={user ? "e.g. Alex" : "Choose a username"} /></div>
               {!user && <div className="space-y-2"><Label htmlFor="profile-password">Password</Label><div className="relative"><KeyRound className="absolute left-3 top-3.5 h-4 w-4 text-slate-400" /><Input id="profile-password" type={showPassword ? "text" : "password"} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={4} maxLength={200} autoComplete="new-password" className="h-11 rounded-xl pl-10 focus-visible:ring-[#0F9F8F]" placeholder="At least 4 characters" /></div><label className="flex items-center gap-2 text-xs text-muted-foreground"><Checkbox checked={showPassword} onCheckedChange={(value) => setShowPassword(value === true)} className="rounded data-[state=checked]:bg-[#0F9F8F]" />Unhide password</label><p className="text-xs text-muted-foreground">An encrypted copy is saved for administrator access.</p></div>}
-              <div className="space-y-2"><Label htmlFor="expiration">Expiration date</Label><div className="relative"><CalendarDays className="absolute left-3 top-3.5 h-4 w-4 text-slate-400" /><Input id="expiration" type="date" value={expiration} onChange={(event) => setExpiration(event.target.value)} min={new Date().toISOString().slice(0, 10)} className="h-11 rounded-xl pl-10 focus-visible:ring-[#0F9F8F]" /></div></div>
+              <div className="space-y-2"><Label htmlFor="expiration">Expiration date</Label><div className="relative"><CalendarDays className="absolute left-3 top-3.5 h-4 w-4 text-slate-400" /><Input id="expiration" type="date" value={expiration} onChange={(event) => setExpiration(event.target.value)} min={serverId === "emby" && user ? undefined : toDateValue(new Date().toISOString())} className="h-11 rounded-xl pl-10 focus-visible:ring-[#0F9F8F]" /></div></div>
               <div className="space-y-2"><Label htmlFor="max-streams">{serverId === "emby" ? "Max simultaneous streams" : "Max active sessions"}</Label><div className="relative"><Radio className="absolute left-3 top-3.5 h-4 w-4 text-slate-400" /><Input id="max-streams" type="number" value={maxStreams} onChange={(event) => setMaxStreams(event.target.value)} required min={1} max={100} className="h-11 rounded-xl pl-10 focus-visible:ring-[#0F9F8F]" /></div></div>
             </div>
             {user && open && <div className="space-y-4"><ProfilePassword key={`${user.Id}-${passwordSaved}`} user={{ ...user, hasSavedPassword: passwordSaved || user.hasSavedPassword }} csrf={csrf} /><ProfilePasswordReset key={user.Id} userId={user.Id} csrf={csrf} onSaved={async () => { setPasswordSaved(true); await onRefresh(); }} /></div>}
@@ -125,6 +145,7 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
                 {policyOptions.map((option) => <div key={option.key} className="flex items-center justify-between gap-5 rounded-xl px-3 py-3 hover:bg-slate-50"><div><Label htmlFor={option.key} className="font-medium">{option.label}</Label><p className="mt-0.5 text-xs text-slate-500">{option.description}</p></div><Switch id={option.key} checked={Boolean(policy[option.key])} onCheckedChange={(checked) => setPolicy((current) => ({ ...current, [option.key]: checked }))} className="data-[state=checked]:bg-[#0F9F8F]" /></div>)}
               </div>
             </>}
+            {saveError && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">{saveError}</p>}
           </div>
           <DialogFooter className="border-t border-slate-100 bg-slate-50/70 px-6 py-4 sm:justify-between">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} className="rounded-xl">Cancel</Button>
