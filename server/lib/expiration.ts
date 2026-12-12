@@ -1,10 +1,25 @@
 import { randomUUID } from "node:crypto";
-import { listUsers, setPolicy } from "./media-server";
+import { getUser, listUsers, setPolicy } from "./media-server";
 import { listPlexLibraryIds, listPlexShares, revokePlexShare } from "./plex";
 import { expirationKey, getExpiration, readData, updateData } from "./store";
 import type { ServerId } from "./types";
 
 const running = new Set<string>();
+const embyUpdates = new Map<string, Promise<void>>();
+
+export async function withEmbyExpirationLock<T>(userId: string, update: () => Promise<T>): Promise<T> {
+  const previous = embyUpdates.get(userId) ?? Promise.resolve();
+  let release!: () => void;
+  const turn = new Promise<void>((resolve) => { release = resolve; });
+  embyUpdates.set(userId, turn);
+  await previous;
+  try {
+    return await update();
+  } finally {
+    if (embyUpdates.get(userId) === turn) embyUpdates.delete(userId);
+    release();
+  }
+}
 
 export async function enforceExpirations(serverId: ServerId, token: string, serverUrl?: string, machineIdentifier?: string) {
   const connectionKey = `${serverId}:${machineIdentifier ?? serverUrl ?? "default"}`;
@@ -42,16 +57,22 @@ export async function enforceExpirations(serverId: ServerId, token: string, serv
     const now = Date.now();
     for (const user of users) {
       const record = getExpiration(data, serverId, user.Id);
-      if (!record?.expiresAt) continue;
-      const expired = new Date(record.expiresAt).getTime() <= now;
-      if (expired && !user.Policy?.IsDisabled) {
-        await setPolicy(serverId, token, user.Id, { ...user.Policy, IsDisabled: true }, serverUrl);
+      if (!record?.expiresAt || !(Date.parse(record.expiresAt) <= now) || user.Policy?.IsDisabled) continue;
+      const expire = async () => {
+        // Emby renewals share this lock; the scheduler's earlier snapshot may be stale.
+        const latest = serverId === "emby" ? getExpiration(await readData(), serverId, user.Id) : record;
+        if (!latest?.expiresAt || !(Date.parse(latest.expiresAt) <= Date.now())) return;
+        const current = serverId === "emby" ? await getUser(serverId, token, user.Id, serverUrl) : user;
+        if (serverId === "emby" && (!current?.Policy || current.Policy.IsAdministrator || current.Policy.IsDisabled)) return;
+        await setPolicy(serverId, token, user.Id, { ...current.Policy, IsDisabled: true }, serverUrl);
         await updateData((next) => {
-          next.expirations[expirationKey(serverId, user.Id)] = { ...record, disabledByHarborGate: true };
+          next.expirations[expirationKey(serverId, user.Id)] = { ...getExpiration(next, serverId, user.Id), expiresAt: latest.expiresAt, disabledByHarborGate: true };
           if (serverId === "emby") delete next.expirations[user.Id];
           next.events.unshift({ id: randomUUID(), serverId, userId: user.Id, userName: user.Name, occurredAt: new Date().toISOString(), action: "expired" });
         });
-      }
+      };
+      if (serverId === "emby") await withEmbyExpirationLock(user.Id, expire);
+      else await expire();
     }
   } finally {
     running.delete(connectionKey);

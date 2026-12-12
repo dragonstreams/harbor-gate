@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { defineHandler } from "nitro";
 import { createError, readBody } from "nitro/h3";
 import { createUser, deleteUser, getUser, listFeatures, listLibraries, listUsers, setPolicy, setUserPassword, updateUser } from "../../lib/media-server";
-import { enforceExpirations } from "../../lib/expiration";
+import { enforceExpirations, withEmbyExpirationLock } from "../../lib/expiration";
 import { invitePlexUser, listPlexLibraries, listPlexLibraryIds, listPlexShares, restorePlexShare, revokePlexShare, searchPlexUsers } from "../../lib/plex";
 import { requireSession } from "../../lib/session";
 import { encryptProfilePassword, profilePasswordKey } from "../../lib/profile-passwords";
@@ -277,56 +277,65 @@ export default defineHandler(async (event) => {
     if (streamLimit !== undefined && (!Number.isInteger(streamLimit) || streamLimit < 1 || streamLimit > 100)) {
       throw createError({ statusCode: 400, statusMessage: "Maximum simultaneous connections must be between 1 and 100" });
     }
-    const oldRecord = getExpiration(await readData(), serverId, user.Id);
-    const expiration = cleanExpiration(serverId === "emby" && body.expiration === undefined ? oldRecord?.expiresAt : body.expiration);
-    const adminName = body.admin === undefined ? oldRecord?.adminName ?? "" : body.admin.trim();
-    if (adminName.length > 100) throw createError({ statusCode: 400, statusMessage: "Admin name is too long" });
-    const current = serverId === "emby" ? await getUser(serverId, token, user.Id, serverUrl) : user;
-    if (!current?.Policy && serverId === "emby") throw createError({ statusCode: 502, statusMessage: "Emby did not return the current account policy. No access changes were saved." });
-    if (current.Policy?.IsAdministrator) throw createError({ statusCode: 403, statusMessage: "Administrator profiles cannot be changed here" });
-    const expired = expiration !== null && Date.parse(expiration) <= Date.now();
-    const explicitlyEnabling = serverId === "emby" && body.policy.IsDisabled === false && current.Policy?.IsDisabled === true;
-    if (explicitlyEnabling && expired) {
-      throw createError({ statusCode: 409, statusMessage: "Set a future expiration date or clear it before reactivating this Emby account" });
-    }
-    const shouldReactivate = serverId === "emby"
-      ? !expired && (explicitlyEnabling || Boolean(current.Policy?.IsDisabled && oldRecord?.disabledByHarborGate))
-      : Boolean(oldRecord?.disabledByHarborGate && expiration && !expired);
-    const foldersUnchanged = serverId === "emby" && (body.policy.EnableAllFolders === undefined || (
-      body.policy.EnableAllFolders === current.Policy?.EnableAllFolders &&
-      JSON.stringify(body.policy.EnabledFolders ?? []) === JSON.stringify(current.Policy?.EnabledFolders ?? [])
-    ));
-    const folderPolicy = foldersUnchanged
-      ? { EnableAllFolders: current.Policy?.EnableAllFolders, EnabledFolders: current.Policy?.EnabledFolders, ExcludedSubFolders: current.Policy?.ExcludedSubFolders }
-      : await validateFolderPolicy(serverId, token, serverUrl, body.policy);
-    const nextPolicy = {
-      ...current.Policy,
-      ...body.policy,
-      ...folderPolicy,
-      IsAdministrator: false,
-      ...(streamLimit === undefined ? {} : serverId === "emby" ? { SimultaneousStreamLimit: streamLimit } : { MaxActiveSessions: streamLimit }),
+    const policy = body.policy;
+    const save = async () => {
+      const oldRecord = getExpiration(await readData(), serverId, user.Id);
+      const expiration = cleanExpiration(serverId === "emby" && body.expiration === undefined ? oldRecord?.expiresAt : body.expiration);
+      const adminName = body.admin === undefined ? oldRecord?.adminName ?? "" : body.admin.trim();
+      if (adminName.length > 100) throw createError({ statusCode: 400, statusMessage: "Admin name is too long" });
+      const current = serverId === "emby" ? await getUser(serverId, token, user.Id, serverUrl) : user;
+      if (!current?.Policy && serverId === "emby") throw createError({ statusCode: 502, statusMessage: "Emby did not return the current account policy. No access changes were saved." });
+      if (current.Policy?.IsAdministrator) throw createError({ statusCode: 403, statusMessage: "Administrator profiles cannot be changed here" });
+      const expired = expiration !== null && Date.parse(expiration) <= Date.now();
+      const explicitlyEnabling = serverId === "emby" && policy.IsDisabled === false && (current.Policy?.IsDisabled === true || user.Policy?.IsDisabled === true);
+      if (explicitlyEnabling && expired) {
+        throw createError({ statusCode: 409, statusMessage: "Set a future expiration date or clear it before reactivating this Emby account" });
+      }
+      const shouldReactivate = serverId === "emby"
+        ? !expired && (explicitlyEnabling || Boolean(current.Policy?.IsDisabled && oldRecord?.disabledByHarborGate))
+        : Boolean(oldRecord?.disabledByHarborGate && expiration && !expired);
+      const foldersUnchanged = serverId === "emby" && (policy.EnableAllFolders === undefined || (
+        policy.EnableAllFolders === current.Policy?.EnableAllFolders &&
+        JSON.stringify(policy.EnabledFolders ?? []) === JSON.stringify(current.Policy?.EnabledFolders ?? [])
+      ));
+      const folderPolicy = foldersUnchanged
+        ? { EnableAllFolders: current.Policy?.EnableAllFolders, EnabledFolders: current.Policy?.EnabledFolders, ExcludedSubFolders: current.Policy?.ExcludedSubFolders }
+        : await validateFolderPolicy(serverId, token, serverUrl, policy);
+      const nextPolicy = {
+        ...current.Policy,
+        ...policy,
+        ...folderPolicy,
+        IsAdministrator: false,
+        ...(streamLimit === undefined ? {} : serverId === "emby" ? { SimultaneousStreamLimit: streamLimit } : { MaxActiveSessions: streamLimit }),
+      };
+      if (shouldReactivate) nextPolicy.IsDisabled = false;
+      if (shouldReactivate && serverId === "emby") nextPolicy.InvalidLoginAttemptCount = 0;
+      await updateUser(serverId, token, current, name, nextPolicy, serverUrl);
+      if (shouldReactivate && serverId === "emby") {
+        const [saved, accounts] = await Promise.all([
+          getUser(serverId, token, user.Id, serverUrl),
+          listUsers(serverId, token, serverUrl),
+        ]);
+        const listed = accounts.find((account) => account.Id === user.Id);
+        if (!saved?.Policy || saved.Policy.IsDisabled === true || !listed?.Policy || listed.Policy.IsDisabled === true) {
+          throw createError({ statusCode: 502, statusMessage: "Emby did not report this account as enabled in both its profile and user list. Reactivation was not recorded." });
+        }
+        if (typeof saved.Policy.InvalidLoginAttemptCount === "number" && saved.Policy.InvalidLoginAttemptCount > 0) {
+          throw createError({ statusCode: 502, statusMessage: "Emby enabled the account but did not clear its failed login attempts. Check the account in Emby before retrying." });
+        }
+      }
+      await updateData((data) => {
+        const latest = getExpiration(data, serverId, user.Id);
+        const disabledByHarborGate = serverId === "emby" && !shouldReactivate && Boolean(latest?.disabledByHarborGate);
+        data.expirations[expirationKey(serverId, user.Id)] = { ...latest, expiresAt: expiration, disabledByHarborGate, adminName };
+        if (serverId === "emby") delete data.expirations[user.Id];
+        if (shouldReactivate) {
+          data.events.unshift({ id: randomUUID(), serverId, userId: user.Id, userName: name, occurredAt: new Date().toISOString(), action: "reactivated" });
+        }
+      });
     };
-    if (shouldReactivate) nextPolicy.IsDisabled = false;
-    if (shouldReactivate && serverId === "emby") nextPolicy.InvalidLoginAttemptCount = 0;
-    await updateUser(serverId, token, current, name, nextPolicy, serverUrl);
-    if (shouldReactivate && serverId === "emby") {
-      const saved = await getUser(serverId, token, user.Id, serverUrl);
-      if (!saved?.Policy || saved.Policy.IsDisabled === true) {
-        throw createError({ statusCode: 502, statusMessage: "Emby did not confirm the account was enabled. Reactivation was not recorded." });
-      }
-      if (typeof saved.Policy.InvalidLoginAttemptCount === "number" && saved.Policy.InvalidLoginAttemptCount > 0) {
-        throw createError({ statusCode: 502, statusMessage: "Emby enabled the account but did not clear its failed login attempts. Check the account in Emby before retrying." });
-      }
-    }
-    await updateData((data) => {
-      const latest = getExpiration(data, serverId, user.Id);
-      const disabledByHarborGate = serverId === "emby" && !shouldReactivate && Boolean(latest?.disabledByHarborGate);
-      data.expirations[expirationKey(serverId, user.Id)] = { ...latest, expiresAt: expiration, disabledByHarborGate, adminName };
-      if (serverId === "emby") delete data.expirations[user.Id];
-      if (shouldReactivate) {
-        data.events.unshift({ id: randomUUID(), serverId, userId: user.Id, userName: name, occurredAt: new Date().toISOString(), action: "reactivated" });
-      }
-    });
+    if (serverId === "emby") await withEmbyExpirationLock(user.Id, save);
+    else await save();
     await enforceExpirations(serverId, token, serverUrl);
     return { ok: true };
   }
