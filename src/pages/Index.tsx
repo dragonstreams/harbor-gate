@@ -12,6 +12,7 @@ const Index = () => {
   async function refresh() {
     const dashboard = await getDashboard();
     setData(dashboard);
+    return dashboard;
   }
 
   useEffect(() => {
@@ -63,7 +64,7 @@ const Index = () => {
 
   if (!data) return <LoginScreen runtime={runtime} onLogin={login} onPlexLogin={plexLogin} onPlexServerSelect={selectPlexServer} />;
 
-  return <Dashboard data={data} onRefresh={refresh} onMutate={async (body) => { await mutateUser(data.csrf, body); }} onLogout={logout} />;
+  return <Dashboard data={data} onRefresh={refresh} onMutate={(body) => mutateUser(data.csrf, body)} onLogout={logout} />;
 };
 
 export default Index;

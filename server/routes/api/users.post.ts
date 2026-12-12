@@ -21,6 +21,7 @@ type RequestBody = {
   librarySectionIds?: number[];
   invitedId?: number;
   expiration?: string | null;
+  reactivate?: boolean;
   policy?: EmbyPolicy;
 };
 
@@ -287,12 +288,13 @@ export default defineHandler(async (event) => {
       if (!current?.Policy && serverId === "emby") throw createError({ statusCode: 502, statusMessage: "Emby did not return the current account policy. No access changes were saved." });
       if (current.Policy?.IsAdministrator) throw createError({ statusCode: 403, statusMessage: "Administrator profiles cannot be changed here" });
       const expired = expiration !== null && Date.parse(expiration) <= Date.now();
-      const explicitlyEnabling = serverId === "emby" && policy.IsDisabled === false && (current.Policy?.IsDisabled === true || user.Policy?.IsDisabled === true);
+      const embyDisabled = current.Policy?.IsDisabled === true || user.Policy?.IsDisabled === true;
+      const explicitlyEnabling = serverId === "emby" && (body.reactivate === true || (policy.IsDisabled === false && embyDisabled));
       if (explicitlyEnabling && expired) {
         throw createError({ statusCode: 409, statusMessage: "Set a future expiration date or clear it before reactivating this Emby account" });
       }
       const shouldReactivate = serverId === "emby"
-        ? !expired && (explicitlyEnabling || Boolean(current.Policy?.IsDisabled && oldRecord?.disabledByHarborGate))
+        ? !expired && (explicitlyEnabling || (body.reactivate !== false && embyDisabled && Boolean(oldRecord?.disabledByHarborGate)))
         : Boolean(oldRecord?.disabledByHarborGate && expiration && !expired);
       const foldersUnchanged = serverId === "emby" && (policy.EnableAllFolders === undefined || (
         policy.EnableAllFolders === current.Policy?.EnableAllFolders &&
@@ -318,7 +320,7 @@ export default defineHandler(async (event) => {
         ]);
         const listed = accounts.find((account) => account.Id === user.Id);
         if (!saved?.Policy || saved.Policy.IsDisabled === true || !listed?.Policy || listed.Policy.IsDisabled === true) {
-          throw createError({ statusCode: 502, statusMessage: "Emby did not report this account as enabled in both its profile and user list. Reactivation was not recorded." });
+          throw createError({ statusCode: 502, statusMessage: "Emby still reports this account as disabled, or did not return its policy. Reactivation was not recorded." });
         }
         if (typeof saved.Policy.InvalidLoginAttemptCount === "number" && saved.Policy.InvalidLoginAttemptCount > 0) {
           throw createError({ statusCode: 502, statusMessage: "Emby enabled the account but did not clear its failed login attempts. Check the account in Emby before retrying." });
@@ -333,11 +335,11 @@ export default defineHandler(async (event) => {
           data.events.unshift({ id: randomUUID(), serverId, userId: user.Id, userName: name, occurredAt: new Date().toISOString(), action: "reactivated" });
         }
       });
+      return serverId === "emby" ? { ok: true, reactivated: shouldReactivate } : { ok: true };
     };
-    if (serverId === "emby") await withEmbyExpirationLock(user.Id, save);
-    else await save();
+    const result = serverId === "emby" ? await withEmbyExpirationLock(user.Id, save) : await save();
     await enforceExpirations(serverId, token, serverUrl);
-    return { ok: true };
+    return result;
   }
 
   throw createError({ statusCode: 400, statusMessage: "Unsupported operation" });

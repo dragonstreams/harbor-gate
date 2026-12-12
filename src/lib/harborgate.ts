@@ -137,9 +137,9 @@ export const completePlexSignIn = (pinId: number, state: string, machineIdentifi
   body: JSON.stringify({ pinId, state, machineIdentifier }),
 });
 
-export const mutateUser = (csrf: string, body: object) => request<{ ok: boolean }>("/api/users", {
+export const mutateUser = (csrf: string, body: object) => request<{ ok: boolean; reactivated?: boolean }>("/api/users", {
   method: "POST",
-  headers: { "Content-Type": "application/json", "X-HarborGate-CSRF": csrf },
+  headers: { Accept: "application/json", "Content-Type": "application/json", "X-HarborGate-CSRF": csrf },
   body: JSON.stringify(body),
 });
 

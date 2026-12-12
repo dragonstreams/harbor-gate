@@ -19,7 +19,7 @@ interface UserDialogProps {
   serverId: ServerId;
   libraries: MediaLibrary[];
   onOpenChange: (open: boolean) => void;
-  onSave: (payload: { operation: "create" | "update"; id?: string; name: string; password?: string; maxSimultaneousStreams?: number; expiration: string | null; policy?: UserPolicy }) => Promise<void>;
+  onSave: (payload: { operation: "create" | "update"; id?: string; name: string; password?: string; maxSimultaneousStreams?: number; expiration: string | null; reactivate?: boolean; policy?: UserPolicy }) => Promise<void>;
 }
 
 const policyOptions: { key: keyof UserPolicy; label: string; description: string }[] = [
@@ -60,12 +60,16 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
     setLibraryError("");
   }, [user, open, serverId]);
 
-  async function submit(event: FormEvent) {
+  const disabledEmbyProfile = serverId === "emby" && user?.Policy?.IsDisabled === true;
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (policy.EnableAllFolders === false && !policy.EnabledFolders?.length) {
       setLibraryError("Choose at least one library, or enable access to all libraries.");
       return;
     }
+    const submitter = (event.nativeEvent as SubmitEvent).submitter;
+    const reactivate = disabledEmbyProfile ? submitter?.getAttribute("value") === "reactivate" : undefined;
     setBusy(true);
     try {
       await onSave({
@@ -75,9 +79,12 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
         password: user ? undefined : password,
         maxSimultaneousStreams: Number(maxStreams),
         expiration: expiration ? new Date(`${expiration}T23:59:59`).toISOString() : null,
-        policy,
+        reactivate,
+        policy: disabledEmbyProfile ? { ...policy, IsDisabled: undefined } : policy,
       });
       onOpenChange(false);
+    } catch {
+      // The dashboard displays failed saves; keep the dialog open for corrections.
     } finally {
       setBusy(false);
     }
@@ -109,11 +116,8 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
               {policy.EnableAllFolders === false && <div className="rounded-2xl border border-slate-200 p-4"><p className="mb-3 text-sm font-semibold text-[#102a43]">Choose accessible libraries</p>{libraries.length ? <div className="grid gap-2 sm:grid-cols-2">{libraries.map((library) => { const checked = policy.EnabledFolders?.includes(library.id) ?? false; return <label key={library.id} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-3 py-3 transition-colors ${checked ? "border-[#79cfc3] bg-[#f0fbf9]" : "border-slate-200 hover:bg-slate-50"}`}><Checkbox checked={checked} onCheckedChange={(value) => { setPolicy((current) => ({ ...current, EnabledFolders: value ? [...new Set([...(current.EnabledFolders ?? []), library.id])] : (current.EnabledFolders ?? []).filter((id) => id !== library.id) })); setLibraryError(""); }} className="border-slate-300 data-[state=checked]:border-[#0F9F8F] data-[state=checked]:bg-[#0F9F8F]" /><span><span className="block text-sm font-medium text-[#102a43]">{library.name}</span><span className="block text-xs capitalize text-slate-500">{library.type}</span></span></label>; })}</div> : <p className="rounded-xl bg-amber-50 px-3 py-3 text-sm text-amber-800">No libraries were returned by this server.</p>}{libraryError && <p className="mt-3 text-sm font-medium text-rose-600">{libraryError}</p>}</div>}
             </div>
             {!user && <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-4"><div className="mb-3 flex items-center gap-2"><ShieldCheck className="h-4 w-4 text-[#0F9F8F]" /><p className="text-sm font-semibold text-[#102a43]">Secure access defaults</p></div><div className="grid gap-2 text-xs text-slate-600 sm:grid-cols-2"><div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Download className="h-3.5 w-3.5 text-rose-500" /><span>Media downloads disabled</span></div><div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Radio className="h-3.5 w-3.5 text-rose-500" /><span>Transcoded downloads disabled</span></div><div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Share2 className="h-3.5 w-3.5 text-rose-500" /><span>Social sharing disabled</span></div><div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Tv className="h-3.5 w-3.5 text-rose-500" /><span>Live TV disabled</span></div><div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Tv className="h-3.5 w-3.5 text-rose-500" /><span>Live TV recording management disabled</span></div>{serverId === "emby" && <div className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5"><Link2Off className="h-3.5 w-3.5 text-rose-500" /><span>Trakt restricted when supported</span></div>}</div></div>}
-            <p className="rounded-xl bg-[#effaf8] px-4 py-3 text-xs leading-5 text-[#116b63]">Profiles expire at 11:59 PM on the selected date. {serverId === "emby" ? "Extending or clearing an expiration re-enables profiles disabled by HarborGate." : "Extending an automatically disabled profile re-enables it."}</p>
-            {serverId === "emby" && user?.Policy?.IsDisabled && <div className="flex items-center justify-between gap-4 rounded-2xl border border-border px-4 py-3">
-              <div><Label htmlFor="reactivate-emby">Reactivate this Emby account</Label><p className="mt-1 text-xs text-muted-foreground">Set a future expiration date or leave it blank. Turn this on to explicitly re-enable a disabled account.</p></div>
-              <Switch id="reactivate-emby" checked={policy.IsDisabled === false} onCheckedChange={(checked) => setPolicy((current) => ({ ...current, IsDisabled: !checked }))} className="data-[state=checked]:bg-[#0F9F8F]" />
-            </div>}
+            <p className="rounded-xl bg-[#effaf8] px-4 py-3 text-xs leading-5 text-[#116b63]">Profiles expire at 11:59 PM on the selected date. {serverId === "emby" ? "To enable a disabled account, set a future expiration or clear it, then choose Save & reactivate." : "Extending an automatically disabled profile re-enables it."}</p>
+            {disabledEmbyProfile && <p className="rounded-2xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm">This account is disabled in Emby. <strong>Save without reactivating</strong> leaves it disabled.</p>}
             {user && <>
               <Separator />
               <div><h3 className="font-semibold text-[#102a43]">Access policies</h3><p className="mt-1 text-sm text-slate-500">Choose what this profile can access and manage.</p></div>
@@ -124,7 +128,10 @@ export function UserDialog({ open, user, csrf, onRefresh, serverId, libraries, o
           </div>
           <DialogFooter className="border-t border-slate-100 bg-slate-50/70 px-6 py-4 sm:justify-between">
             <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} className="rounded-xl">Cancel</Button>
-            <Button disabled={busy} className="rounded-xl bg-[#0F9F8F] px-6 text-white hover:bg-[#0b887b]">{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{user ? "Save changes" : "Create profile"}</Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {disabledEmbyProfile && <Button type="submit" disabled={busy} variant="outline" className="rounded-xl">Save without reactivating</Button>}
+              <Button type="submit" value={disabledEmbyProfile ? "reactivate" : undefined} disabled={busy} className="rounded-xl bg-[#0F9F8F] px-6 text-white hover:bg-[#0b887b]">{busy && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}{disabledEmbyProfile ? "Save & reactivate" : user ? "Save changes" : "Create profile"}</Button>
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>

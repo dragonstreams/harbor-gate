@@ -19,8 +19,8 @@ import { UserDialog } from "./UserDialog";
 
 interface DashboardProps {
   data: DashboardData;
-  onRefresh: () => Promise<void>;
-  onMutate: (body: object) => Promise<void>;
+  onRefresh: () => Promise<DashboardData>;
+  onMutate: (body: object) => Promise<{ ok: boolean; reactivated?: boolean }>;
   onLogout: () => Promise<void>;
 }
 
@@ -49,6 +49,12 @@ function connectionLimit(user: EmbyUser, serverId: DashboardData["serverId"]) {
   return `${limit} ${limit === 1 ? "connection" : "connections"}`;
 }
 
+function verifyReactivated(confirmed: boolean | undefined, dashboard: DashboardData, userId: string | undefined) {
+  if (confirmed !== true) throw new Error("HarborGate did not confirm reactivation. Make sure the deployed backend is up to date.");
+  const refreshed = dashboard.users.find((user) => user.Id === userId);
+  if (!refreshed?.Policy || refreshed.Policy.IsDisabled) throw new Error("The account did not stay enabled in Emby after saving. Check its expiration and Emby server log.");
+}
+
 export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -70,11 +76,14 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
   const activeCount = manageable.filter((user) => !user.Policy?.IsDisabled).length;
   const expiringCount = manageable.filter((user) => expirationState(user, data.serverId === "plex").label.endsWith("d left")).length;
 
-  async function saveUser(payload: object) {
+  async function saveUser(payload: { reactivate?: boolean; [key: string]: unknown }) {
     try {
-      await onMutate(payload);
-      toast.success(selectedUser ? "Profile updated" : "Profile created");
-      await onRefresh();
+      const result = await onMutate(payload);
+      const refreshed = await onRefresh();
+      if (payload.reactivate || result.reactivated) verifyReactivated(result.reactivated, refreshed, selectedUser?.Id);
+      if (result.reactivated) toast.success("Emby account reactivated and verified");
+      else if (payload.reactivate === false) toast.info("Profile saved without reactivating the Emby account");
+      else toast.success(selectedUser ? "Profile updated" : "Profile created");
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to save profile");
       throw error;
@@ -102,15 +111,16 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
     if (data.serverId === "emby" && enabled && user.expiration && Date.parse(user.expiration) <= Date.now()) {
       setSelectedUser(user);
       setDialogOpen(true);
-      toast.info("Set or clear the expiration, then turn on ‘Reactivate this Emby account’ and save.");
+      toast.info("Set or clear the expiration, then choose “Save & reactivate”.");
       return;
     }
     setBusyId(user.Id);
     try {
-      await onMutate(data.serverId === "emby"
-        ? { operation: "update", id: user.Id, name: user.Name, policy: { IsDisabled: !enabled } }
+      const result = await onMutate(data.serverId === "emby"
+        ? { operation: "update", id: user.Id, name: user.Name, reactivate: enabled, policy: { IsDisabled: !enabled } }
         : { operation: "update", id: user.Id, name: user.Name, expiration: user.expiration, policy: { ...user.Policy, IsDisabled: !enabled } });
-      await onRefresh();
+      const refreshed = await onRefresh();
+      if (data.serverId === "emby" && enabled) verifyReactivated(result.reactivated, refreshed, user.Id);
       toast.success(data.serverId === "plex" ? (enabled ? `${user.Name}'s Plex share restored` : `${user.Name}'s Plex share revoked`) : (enabled ? `${user.Name} enabled` : `${user.Name} disabled`));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to update profile");
@@ -218,7 +228,7 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
         </div>}
       </main>
 
-      {data.serverId === "plex" ? <PlexExpirationDialog open={dialogOpen} user={selectedUser} onOpenChange={setDialogOpen} onSave={(expiration) => saveUser({ operation: "update", id: selectedUser?.Id, name: selectedUser?.Name, expiration })} /> : <UserDialog open={dialogOpen} user={selectedUser} csrf={data.csrf} onRefresh={onRefresh} serverId={data.serverId} libraries={data.mediaLibraries} onOpenChange={setDialogOpen} onSave={saveUser} />}
+      {data.serverId === "plex" ? <PlexExpirationDialog open={dialogOpen} user={selectedUser} onOpenChange={setDialogOpen} onSave={(expiration) => saveUser({ operation: "update", id: selectedUser?.Id, name: selectedUser?.Name, expiration })} /> : <UserDialog open={dialogOpen} user={selectedUser} csrf={data.csrf} onRefresh={async () => { await onRefresh(); }} serverId={data.serverId} libraries={data.mediaLibraries} onOpenChange={setDialogOpen} onSave={saveUser} />}
       <Sheet open={historyOpen} onOpenChange={setHistoryOpen}><SheetContent className="w-full overflow-y-auto sm:max-w-md"><SheetHeader className="text-left"><SheetTitle className="text-2xl tracking-tight">Expiration history</SheetTitle></SheetHeader><div className="mt-7 space-y-3">{data.events.length === 0 ? <div className="rounded-2xl bg-slate-50 p-8 text-center"><History className="mx-auto mb-3 h-8 w-8 text-slate-300" /><p className="text-sm text-slate-500">No automatic expiration events yet.</p></div> : data.events.map((event) => <div key={event.id} className="flex gap-3 rounded-2xl border border-slate-100 p-4"><div className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${event.action === "expired" ? "bg-rose-50 text-rose-600" : "bg-emerald-50 text-emerald-600"}`}>{event.action === "expired" ? <UserX className="h-4 w-4" /> : <UserRoundCheck className="h-4 w-4" />}</div><div><p className="text-sm font-medium">{event.userName} was {event.action}</p><p className="mt-1 text-xs text-slate-500">{new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(event.occurredAt))}</p></div></div>)}</div></SheetContent></Sheet>
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(open) => !open && setDeleteTarget(null)}><AlertDialogContent className="rounded-[1.5rem]"><AlertDialogHeader><AlertDialogTitle>Delete {deleteTarget?.Name}?</AlertDialogTitle><AlertDialogDescription>This permanently removes the profile from {data.serverLabel}. This action cannot be undone.</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel className="rounded-xl">Keep profile</AlertDialogCancel><AlertDialogAction onClick={removeUser} className="rounded-xl bg-rose-600 text-white hover:bg-rose-700">Delete profile</AlertDialogAction></AlertDialogFooter></AlertDialogContent></AlertDialog>
     </div>
