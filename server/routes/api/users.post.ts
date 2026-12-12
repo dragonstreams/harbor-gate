@@ -356,7 +356,8 @@ export default defineHandler(async (event) => {
       }
       await updateData((data) => {
         const latest = getExpiration(data, serverId, user.Id);
-        const disabledByHarborGate = serverId === "emby" && !shouldReactivate && Boolean(latest?.disabledByHarborGate);
+        const disabledByHarborGate = serverId === "emby" && !shouldReactivate &&
+          latest?.expiresAt === expiration && latest.disabledByHarborGate;
         data.expirations[expirationKey(serverId, user.Id)] = { ...latest, expiresAt: expiration, disabledByHarborGate, adminName };
         if (serverId === "emby") delete data.expirations[user.Id];
         if (shouldReactivate) {

@@ -58,13 +58,17 @@ export async function enforceExpirations(serverId: ServerId, token: string, serv
     for (const user of users) {
       const record = getExpiration(data, serverId, user.Id);
       if (!record?.expiresAt || !(Date.parse(record.expiresAt) <= now) || user.Policy?.IsDisabled) continue;
+      if (serverId === "emby" && record.disabledByHarborGate) continue;
       const expire = async () => {
-        // Emby renewals share this lock; the scheduler's earlier snapshot may be stale.
+        // Recheck under the same lock used by Emby renewals and other expiration runs.
         const latest = serverId === "emby" ? getExpiration(await readData(), serverId, user.Id) : record;
         if (!latest?.expiresAt || !(Date.parse(latest.expiresAt) <= Date.now())) return;
+        // An Emby admin may have explicitly re-enabled the account after this expiration ran.
+        if (serverId === "emby" && latest.disabledByHarborGate) return;
         const current = serverId === "emby" ? await getUser(serverId, token, user.Id, serverUrl) : user;
         if (serverId === "emby" && (!current?.Policy || current.Policy.IsAdministrator || current.Policy.IsDisabled)) return;
         await setPolicy(serverId, token, user.Id, { ...current.Policy, IsDisabled: true }, serverUrl);
+        if (serverId === "emby" && (await getUser(serverId, token, user.Id, serverUrl))?.Policy?.IsDisabled !== true) return;
         await updateData((next) => {
           next.expirations[expirationKey(serverId, user.Id)] = { ...getExpiration(next, serverId, user.Id), expiresAt: latest.expiresAt, disabledByHarborGate: true };
           if (serverId === "emby") delete next.expirations[user.Id];

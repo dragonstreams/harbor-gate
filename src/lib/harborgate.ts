@@ -28,6 +28,7 @@ export type EmbyUser = {
   LastActivityDate?: string;
   Policy?: UserPolicy;
   expiration: string | null;
+  expirationApplied?: boolean;
   admin: string;
   notes: string;
   hasSavedPassword?: boolean;

@@ -59,7 +59,8 @@ export default defineHandler(async (event) => {
     users: users.map((user) => {
       const expiration = getExpiration(data, session.serverId, user.Id, session.serverId === "plex" ? session.machineIdentifier : undefined);
       const hasSavedPassword = session.serverId !== "plex" && !user.Policy?.IsAdministrator && Boolean(user.HasPassword && data.profilePasswords[profilePasswordKey(session.serverId, session.serverUrl, user.Id)]);
-      return { ...user, hasSavedPassword, expiration: expiration?.expiresAt ?? null, admin: expiration?.adminName ?? "", notes: expiration?.notes ?? "" };
+      const expirationApplied = session.serverId === "emby" && Boolean(expiration?.disabledByHarborGate);
+      return { ...user, hasSavedPassword, expirationApplied, expiration: expiration?.expiresAt ?? null, admin: expiration?.adminName ?? "", notes: expiration?.notes ?? "" };
     }),
     events: data.events.filter((item) =>
       (item.serverId ?? "emby") === session.serverId &&

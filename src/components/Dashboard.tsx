@@ -33,6 +33,7 @@ function expirationState(user: EmbyUser, isPlex = false) {
   if (isPlex) return { label: "Active", tone: "bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900" };
   if (!user.expiration) return { label: "No expiry", tone: "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700" };
   const days = Math.ceil((new Date(user.expiration).getTime() - Date.now()) / 86_400_000);
+  if (days <= 0 && user.expirationApplied && user.Policy) return { label: "Enabled after expiry", tone: "bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900" };
   if (days <= 0) return { label: "Expired", tone: "bg-rose-50 text-rose-700 border-rose-100 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-900" };
   if (days <= 7) return { label: `${days}d left`, tone: "bg-amber-50 text-amber-700 border-amber-100 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-900" };
   return { label: "Active", tone: "bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-900" };

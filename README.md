@@ -71,6 +71,8 @@ Attach a Bunny persistent volume at `/data`. Child instances store expiration da
 
 Bunny volumes are per-pod and are not automatically replicated or backed up. Keep every application at one replica and include the volume in your own backup plan if instance metadata or expiration history is critical.
 
+Use only one HarborGate deployment to manage expirations for a given Emby server. A master, child, or older deployment connected to the same Emby server can have a different expiration on its own volume. If an account disables again within a minute, check **Expiration history** in each connected deployment for an entry at that time. Emby expirations are applied once per saved date. If an Emby administrator subsequently enables the user directly in Emby, HarborGate will not reapply that same expiration. Set a new date in HarborGate to schedule another expiration.
+
 ## Security notes
 
 - Emby and Jellyfin credentials are sent only to the HarborGate backend and the selected or provisioned server.
