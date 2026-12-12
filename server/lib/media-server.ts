@@ -102,14 +102,14 @@ export function authenticate(serverId: ServerId, username: string, password: str
 
 export async function listUsers(serverId: ServerId, token: string, serverUrl?: string) {
   if (serverId === "emby") {
-    const result = await mediaFetch<{ Items: EmbyUser[] }>(serverId, token, "/Users/Query", undefined, serverUrl);
+    const result = await mediaFetch<{ Items: EmbyUser[] }>(serverId, token, "/Users/Query", { cache: "no-store", headers: { "Cache-Control": "no-cache" } }, serverUrl);
     return result.Items;
   }
   return mediaFetch<EmbyUser[]>(serverId, token, "/Users", undefined, serverUrl);
 }
 
 export const getUser = (serverId: ServerId, token: string, userId: string, serverUrl?: string) =>
-  mediaFetch<EmbyUser>(serverId, token, `/Users/${encodeURIComponent(userId)}`, undefined, serverUrl);
+  mediaFetch<EmbyUser>(serverId, token, `/Users/${encodeURIComponent(userId)}`, { cache: "no-store", headers: { "Cache-Control": "no-cache" } }, serverUrl);
 
 export async function listLibraries(serverId: ServerId, token: string, serverUrl?: string) {
   if (serverId === "emby") {

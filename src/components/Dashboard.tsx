@@ -99,9 +99,17 @@ export function Dashboard({ data, onRefresh, onMutate, onLogout }: DashboardProp
   }
 
   async function toggleUser(user: EmbyUser, enabled: boolean) {
+    if (data.serverId === "emby" && enabled && user.expiration && Date.parse(user.expiration) <= Date.now()) {
+      setSelectedUser(user);
+      setDialogOpen(true);
+      toast.info("Set or clear the expiration, then turn on ‘Reactivate this Emby account’ and save.");
+      return;
+    }
     setBusyId(user.Id);
     try {
-      await onMutate({ operation: "update", id: user.Id, name: user.Name, expiration: user.expiration, policy: { ...user.Policy, IsDisabled: !enabled } });
+      await onMutate(data.serverId === "emby"
+        ? { operation: "update", id: user.Id, name: user.Name, policy: { IsDisabled: !enabled } }
+        : { operation: "update", id: user.Id, name: user.Name, expiration: user.expiration, policy: { ...user.Policy, IsDisabled: !enabled } });
       await onRefresh();
       toast.success(data.serverId === "plex" ? (enabled ? `${user.Name}'s Plex share restored` : `${user.Name}'s Plex share revoked`) : (enabled ? `${user.Name} enabled` : `${user.Name} disabled`));
     } catch (error) {
