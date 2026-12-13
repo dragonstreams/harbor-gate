@@ -7,7 +7,8 @@ import type { ServerId } from "./types";
 const COOKIE_NAME = "harborgate_session";
 const SESSION_TTL = 12 * 60 * 60 * 1000;
 
-type Session = { token: string; adminName: string; csrf: string; serverId: ServerId; serverUrl: string; machineIdentifier?: string; expiresAt: number };
+type PlexServer = { machineIdentifier: string; playbackToken: string; connectionUrls: string[] };
+type Session = { token: string; adminName: string; csrf: string; serverId: ServerId; serverUrl: string; machineIdentifier?: string; plexServer?: PlexServer; expiresAt: number };
 const sessions = new Map<string, Session>();
 
 function secureCookie(event: H3Event) {
@@ -15,10 +16,10 @@ function secureCookie(event: H3Event) {
   return process.env.NODE_ENV === "production" || forwardedProtocol === "https" || getRequestURL(event).protocol === "https:";
 }
 
-export function createSession(event: H3Event, token: string, adminName: string, serverId: ServerId, serverUrl: string, machineIdentifier?: string) {
+export function createSession(event: H3Event, token: string, adminName: string, serverId: ServerId, serverUrl: string, plexServer?: PlexServer) {
   const id = randomBytes(32).toString("hex");
   const csrf = randomBytes(24).toString("base64url");
-  sessions.set(id, { token, adminName, csrf, serverId, serverUrl, machineIdentifier, expiresAt: Date.now() + SESSION_TTL });
+  sessions.set(id, { token, adminName, csrf, serverId, serverUrl, machineIdentifier: plexServer?.machineIdentifier, plexServer, expiresAt: Date.now() + SESSION_TTL });
   setCookie(event, COOKIE_NAME, id, {
     httpOnly: true,
     sameSite: "strict",

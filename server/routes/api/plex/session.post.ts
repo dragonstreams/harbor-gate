@@ -13,14 +13,14 @@ export default defineHandler(async (event) => {
       const servers = await completePlexPin(body.pinId!, body.state);
       return servers ? { pending: false as const, servers } : { pending: true as const, servers: [] };
     }
-    const authorization = await selectPlexServer(body.pinId!, body.state, body.machineIdentifier);
+    const authorization = selectPlexServer(body.pinId!, body.state, body.machineIdentifier);
     const session = createSession(
       event,
       authorization.token,
       authorization.adminName,
       "plex",
       authorization.serverUrl,
-      authorization.machineIdentifier,
+      authorization.plexServer,
     );
     return { pending: false as const, servers: [], ...session };
   } catch (error) {

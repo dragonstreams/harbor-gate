@@ -108,7 +108,7 @@ export const getRuntimeConfig = () => request<RuntimeConfig>("/api/config");
 export const getDashboard = () => request<DashboardData>("/api/dashboard");
 
 export const getPlexPlayback = (signal: AbortSignal) =>
-  request<{ lastPlayed: Record<string, string | null> }>("/api/plex/playback", { signal });
+  request<{ lastPlayed: Record<string, string | null> | null }>("/api/plex/playback", { signal });
 
 export const getInstances = () => request<InstancesData>("/api/instances");
 
