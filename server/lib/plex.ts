@@ -99,10 +99,11 @@ export async function createPlexPin() {
   };
 }
 
-async function serverMachineIdentifier(serverUrl: string, token: string) {
+async function serverMachineIdentifier(serverUrl: string, signal: AbortSignal) {
   const response = await fetch(`${serverUrl}/identity`, {
-    signal: AbortSignal.timeout(15_000),
-    headers: headers(token),
+    signal,
+    redirect: "error",
+    headers: headers(),
   });
   if (!response.ok) throw new Error(`Unable to verify the Plex server (${response.status})`);
   const text = await response.text();
@@ -174,33 +175,31 @@ export async function selectPlexServer(pinId: number, state: string, machineIden
   }
   const resource = authorization.servers.find((server) => server.clientIdentifier === machineIdentifier);
   if (!resource) throw new Error("Choose a Plex server owned by the authorized account");
-  const connections = [...(resource.connections ?? [])]
-    .filter((connection) => connection.uri?.startsWith("https://"))
-    .sort((a, b) => Number(Boolean(a.local)) - Number(Boolean(b.local)) || Number(Boolean(a.relay)) - Number(Boolean(b.relay)));
-  for (const connection of connections) {
-    try {
-      const serverUrl = await validatePublicServerUrl(connection.uri!);
-      if (await serverMachineIdentifier(serverUrl, authorization.token) !== machineIdentifier) continue;
-      authorizedAccounts.delete(pinId);
-      return {
-        token: authorization.token,
-        adminName: authorization.adminName,
-        serverUrl,
-        machineIdentifier,
-      };
-    } catch {
-      // Try the next secure connection advertised by Plex.
-    }
-  }
-  throw new Error("The selected Plex server has no reachable public HTTPS connection");
+  const connections = [...new Set((resource.connections ?? []).flatMap(({ uri }) => uri?.startsWith("https://") ? [uri] : []))];
+  if (!connections.length) throw new Error("Plex did not advertise an HTTPS connection for this server. Check Plex Remote Access.");
+  const signal = AbortSignal.timeout(6_000);
+  const serverUrl = await Promise.race([
+    Promise.any(connections.map(async (uri) => {
+      const url = await validatePublicServerUrl(uri);
+      if (await serverMachineIdentifier(url, signal) !== machineIdentifier) throw new Error("Plex server identity does not match");
+      return url;
+    })),
+    new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+  ]).catch(() => {
+    throw new Error("Plex sign-in succeeded, but HarborGate could not verify the server over public HTTPS. Check Plex Remote Access.");
+  });
+  authorizedAccounts.delete(pinId);
+  return { token: authorization.token, adminName: authorization.adminName, serverUrl, machineIdentifier };
 }
 
 export async function listPlexShares(token: string, machineIdentifier: string): Promise<PlexShare[]> {
-  const response = await fetch(authenticatedPlexTvUrl("/api/users/", token), {
-    signal: AbortSignal.timeout(15_000),
+  const response = await fetch(`${PLEX_TV}/api/users`, {
+    signal: AbortSignal.timeout(10_000),
+    redirect: "error",
     headers: { ...headers(token), Accept: "application/xml" },
   });
   const text = await plexTextResponse(response);
+  if (!/<MediaContainer\b/i.test(text)) throw new Error("Plex did not return a shared-user list");
   const shares: PlexShare[] = [];
   for (const userMatch of text.matchAll(/<User\b([^>]*)>([\s\S]*?)<\/User>/gi)) {
     const user = xmlAttributes(userMatch[1]);

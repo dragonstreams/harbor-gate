@@ -1,8 +1,8 @@
 import { defineHandler } from "nitro";
-import { setResponseHeader } from "nitro/h3";
+import { createError, setResponseHeader } from "nitro/h3";
 import { enforceExpirations } from "../../lib/expiration";
 import { listLibraries, listUsers, MEDIA_SERVERS } from "../../lib/media-server";
-import { listPlexLibraries, listPlexShares, plexShareUser, type PlexLibrary } from "../../lib/plex";
+import { listPlexShares, plexShareUser } from "../../lib/plex";
 import { profilePasswordKey } from "../../lib/profile-passwords";
 import { requireSession } from "../../lib/session";
 import { getExpiration, readData, updateData } from "../../lib/store";
@@ -12,16 +12,15 @@ export default defineHandler(async (event) => {
   const session = requireSession(event);
   let users;
   let data;
-  let plexLibraries: PlexLibrary[] = [];
   let mediaLibraries: { id: string; name: string; type: string }[] = [];
   if (session.serverId === "plex") {
-    if (!session.machineIdentifier) throw new Error("Plex server identity is missing from this session");
-    await enforceExpirations(session.serverId, session.token, session.serverUrl, session.machineIdentifier);
-    const [activeShares, libraries] = await Promise.all([
-      listPlexShares(session.token, session.machineIdentifier),
-      listPlexLibraries(session.token, session.machineIdentifier),
-    ]);
-    plexLibraries = libraries;
+    const { token, serverUrl, machineIdentifier } = session;
+    if (!machineIdentifier) throw new Error("Plex server identity is missing from this session");
+    const activeShares = await enforceExpirations("plex", token, serverUrl, machineIdentifier)
+      .then(() => listPlexShares(token, machineIdentifier))
+      .catch(() => {
+        throw createError({ statusCode: 502, statusMessage: "Connected to Plex, but Plex cloud sharing could not be loaded. Refresh HarborGate to retry." });
+      });
     data = await updateData((current) => {
       for (const share of activeShares) {
         current.plexShares[`${session.machineIdentifier}:${share.invitedId}`] = {
@@ -65,7 +64,6 @@ export default defineHandler(async (event) => {
     events: data.events.filter((item) =>
       (item.serverId ?? "emby") === session.serverId &&
       (session.serverId !== "plex" || item.serverScope === session.machineIdentifier)),
-    plexLibraries,
     mediaLibraries,
   };
 });
