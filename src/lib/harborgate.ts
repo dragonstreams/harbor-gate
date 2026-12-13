@@ -26,7 +26,6 @@ export type EmbyUser = {
   HasPassword?: boolean;
   LastLoginDate?: string;
   LastActivityDate?: string;
-  plexLastPlayedAt?: string | null;
   Policy?: UserPolicy;
   expiration: string | null;
   expirationApplied?: boolean;
@@ -106,6 +105,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export const getRuntimeConfig = () => request<RuntimeConfig>("/api/config");
 
 export const getDashboard = () => request<DashboardData>("/api/dashboard");
+
+export const getPlexPlayback = (signal: AbortSignal) =>
+  request<{ lastPlayed: Record<string, string | null> }>("/api/plex/playback", { signal });
 
 export const getInstances = () => request<InstancesData>("/api/instances");
 
