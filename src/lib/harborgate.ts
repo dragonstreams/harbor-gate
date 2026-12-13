@@ -26,6 +26,7 @@ export type EmbyUser = {
   HasPassword?: boolean;
   LastLoginDate?: string;
   LastActivityDate?: string;
+  plexLastPlayedAt?: string | null;
   Policy?: UserPolicy;
   expiration: string | null;
   expirationApplied?: boolean;

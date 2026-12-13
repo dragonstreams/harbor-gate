@@ -226,6 +226,40 @@ export async function listPlexShares(token: string, machineIdentifier: string): 
   return shares;
 }
 
+export async function listPlexLastPlayback(serverUrl: string, token: string, invitedIds: string[]) {
+  const lastPlayed = new Map<string, string | null>();
+  const accounts = [...new Set(invitedIds)].filter((id) => /^\d+$/.test(id));
+  const signal = AbortSignal.timeout(6_000);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(accounts.length, 8) }, async () => {
+    while (!signal.aborted && next < accounts.length) {
+      const id = accounts[next++];
+      const query = new URLSearchParams({ accountID: id, sort: "viewedAt:desc", "X-Plex-Container-Start": "0", "X-Plex-Container-Size": "1" });
+      try {
+        const response = await fetch(`${serverUrl}/status/sessions/history/all?${query}`, {
+          headers: headers(token), cache: "no-store", redirect: "error", signal,
+        });
+        if (!response.ok) continue;
+        const { MediaContainer: history } = await response.json() as {
+          MediaContainer?: { size?: number; Metadata?: { accountID?: number | string; viewedAt?: number | string }[] };
+        };
+        const entry = history?.Metadata?.[0];
+        if (!entry && Number(history?.size) === 0) {
+          lastPlayed.set(id, null);
+        } else if (entry && String(entry.accountID) === id) {
+          const seconds = Number(entry.viewedAt);
+          if (Number.isFinite(seconds) && seconds > 0 && seconds <= Date.now() / 1000) {
+            lastPlayed.set(id, new Date(seconds * 1000).toISOString());
+          }
+        }
+      } catch {
+        // Playback history should not block access management if Plex is unreachable.
+      }
+    }
+  }));
+  return lastPlayed;
+}
+
 export type PlexLibrary = { id: number; title: string; type: string };
 
 export async function listPlexLibraries(token: string, machineIdentifier: string): Promise<PlexLibrary[]> {
